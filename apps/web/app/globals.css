@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* Explicit source paths so Tailwind v4 scans correctly (avoids .gitignore issues) */
+@source "../**/*.{ts,tsx,js,jsx}";
+
 /* ============================================================
    Theme System — Catppuccin Latte (light) & Mocha (dark)
    https://github.com/catppuccin/catppuccin

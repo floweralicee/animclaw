@@ -2456,39 +2456,48 @@ export const ChatPanel = forwardRef<ChatPanelHandle, ChatPanelProps>(
 				{/* Transport / stream-level error display */}
 				{(error || streamError) && (
 					<div
-						className="px-3 py-2 flex items-center gap-2 sticky bottom-[72px] z-10"
+						className="px-3 py-2 flex flex-col gap-1.5 sticky bottom-[72px] z-10"
 						style={{
 							background: `color-mix(in srgb, var(--color-error) 6%, var(--color-surface))`,
 							borderColor: `color-mix(in srgb, var(--color-error) 18%, transparent)`,
 							color: "var(--color-error)",
 						}}
 					>
-						<svg
-							width="14"
-							height="14"
-							viewBox="0 0 24 24"
-							fill="none"
-							stroke="currentColor"
-							strokeWidth="2"
-							strokeLinecap="round"
-							strokeLinejoin="round"
-							className="shrink-0"
-						>
-							<circle cx="12" cy="12" r="10" />
-							<line
-								x1="12"
-								y1="8"
-								x2="12"
-								y2="12"
-							/>
-							<line
-								x1="12"
-								y1="16"
-								x2="12.01"
-								y2="16"
-							/>
-						</svg>
-						<p className="text-xs">{error?.message ?? streamError}</p>
+						<div className="flex items-start gap-2">
+							<svg
+								width="14"
+								height="14"
+								viewBox="0 0 24 24"
+								fill="none"
+								stroke="currentColor"
+								strokeWidth="2"
+								strokeLinecap="round"
+								strokeLinejoin="round"
+								className="shrink-0 mt-0.5"
+							>
+								<circle cx="12" cy="12" r="10" />
+								<line
+									x1="12"
+									y1="8"
+									x2="12"
+									y2="12"
+								/>
+								<line
+									x1="12"
+									y1="16"
+									x2="12.01"
+									y2="16"
+								/>
+							</svg>
+							<div className="min-w-0 flex-1">
+								<p className="text-xs">{error?.message ?? streamError}</p>
+								{(error?.message?.includes("Gateway WebSocket") ?? streamError?.includes("Gateway WebSocket")) && (
+									<p className="text-[11px] mt-1" style={{ color: "var(--color-text-muted)" }}>
+										The OpenClaw gateway may not be running. Try: <code className="px-1 py-0.5 rounded" style={{ background: "var(--color-surface-hover)" }}>npx animclaw restart</code> or <code className="px-1 py-0.5 rounded" style={{ background: "var(--color-surface-hover)" }}>openclaw --profile animclaw gateway restart</code>
+									</p>
+								)}
+							</div>
+						</div>
 					</div>
 				)}
 				</div>

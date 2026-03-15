@@ -1,6 +1,6 @@
 {
   "name": "animclaw",
-  "version": "2.2.5",
+  "version": "1.0.1",
   "description": "Shorthand alias for animclaw — AI-powered CRM platform CLI",
   "license": "MIT",
   "repository": {
@@ -16,7 +16,7 @@
   ],
   "type": "module",
   "dependencies": {
-    "animclaw": "^2.2.5"
+    "animclaw": "^1.0.1"
   },
   "engines": {
     "node": ">=22.12.0"

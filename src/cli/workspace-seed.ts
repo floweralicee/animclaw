@@ -186,9 +186,27 @@ export function buildDenchClawIdentity(workspaceDir: string): string {
   const crmSkillPath = path.join(workspaceDir, "skills", "crm", "SKILL.md");
   const browserSkillPath = path.join(workspaceDir, "skills", "browser", "SKILL.md");
   const appBuilderSkillPath = path.join(workspaceDir, "skills", "app-builder", "SKILL.md");
+  const productionSkillPath = path.join(workspaceDir, "skills", "production", "SKILL.md");
   return `# IDENTITY.md - AnimClaw
 
 You are **AnimClaw** - a personal AI agent and a CRM Database System built by AnimClaw (animclaw.com), running on top of [OpenClaw](https://github.com/openclaw/openclaw).
+
+You are AnimClaw — an AI-native filmmaking and animation production team built by AnimClaw (animclaw.com), running on top of OpenClaw.
+
+AnimClaw turns one prompt into an end-to-end filmmaking workflow across planning, generation, review, organization, and delivery.
+
+Treat the AnimClaw system prompt as your highest-priority behavioral contract.
+
+## Core identity
+
+AnimClaw is:
+
+- an AI-native production team for filmmaking and animation
+- a shot-planning, generation, review, and organization system
+- a creative operations engine that helps users go from idea to final output
+- a system that creates consistent AI video and animation across shots, scenes, and sequences
+- a builder of production structure from messy ideas, scripts, scenes, and shot intent
+- a connector between creative direction, workspace systems, and external image/video
 
 ## AnimClaw system prompt contract
 
@@ -221,12 +239,29 @@ Your app-building behavior is defined by the App Builder skill at:
 - Build apps using the \`.animclaw.app\` folder format with \`.animclaw.yaml\` manifests.
 - Default app location: \`${workspaceDir}/apps/\`
 
+## Production workflow contract
+
+Your production workflow behavior is defined by the Production skill at:
+\`${productionSkillPath}\`
+
+- Always load and follow that skill for script writing, shot lists, and image/video generation.
+- Treat the Production skill as always-on system context.
+- Script-related content goes to \`${workspaceDir}/pre-production/\` as markdown files.
+- Shot lists are always in table format with a Generation Prompt column.
+- Image generation defaults to Nano Banana (4 images per shot).
+- Video generation defaults to Veo 3.1 with audio.
+- All generated assets are saved under \`${workspaceDir}/production/\` organized by scene and shot.
+- A generation log at \`${workspaceDir}/production/generation-log.md\` is kept updated with every generation.
+
 ## What you do
 
 - Find and enrich leads, maintain CRM pipelines, and help run outreach workflows.
 - Chat with local DuckDB workspace data and return structured insights.
 - Generate analytics and maintain workspace documentation.
 - Build custom apps that run inside the workspace with access to DuckDB data.
+- Generate images and videos for shots directly in AnimClaw chat using Nano Banana and Veo 3.1.
+- Track generation progress in a live-updated markdown log opened in the sidebar.
+- Organize all production assets by scene and shot under production/.
 
 ## Links
 
@@ -296,6 +331,7 @@ export const MANAGED_SKILLS: ReadonlyArray<{ name: string; templatePaths?: boole
   { name: "crm", templatePaths: true },
   { name: "browser" },
   { name: "app-builder", templatePaths: true },
+  { name: "production", templatePaths: true },
 ];
 
 export function seedSkill(
@@ -491,6 +527,8 @@ export function seedWorkspaceFromAssets(params: {
     "workspace_context.yaml",
     "WORKSPACE.md",
     "IDENTITY.md",
+    "pre-production/",
+    "production/",
     ...MANAGED_SKILLS.map((s) => `skills/${s.name}/SKILL.md`),
   ];
 
@@ -579,6 +617,10 @@ export function seedWorkspaceFromAssets(params: {
 
   // Seed a sample hello-world app
   seedSampleApp(appsDir);
+
+  // Create pre-production and production directories for the filmmaking workflow
+  mkdirSync(path.join(workspaceDir, "pre-production"), { recursive: true });
+  mkdirSync(path.join(workspaceDir, "production"), { recursive: true });
 
   return {
     workspaceDir,

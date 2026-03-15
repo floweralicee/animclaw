@@ -643,16 +643,21 @@ function WorkspacePageInner() {
     void refreshContext();
   }, [refreshContext]);
 
-  // Fetch chat sessions
+  // Fetch chat sessions (with timeout to avoid indefinite loading)
   const fetchSessions = useCallback(async () => {
     setSessionsLoading(true);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10_000);
     try {
-      const res = await fetch("/api/web-sessions");
+      const res = await fetch("/api/web-sessions", { signal: controller.signal });
+      clearTimeout(timeoutId);
       const data = await res.json();
       setSessions(data.sessions ?? []);
     } catch {
-      // ignore
+      // ignore (network error, timeout, etc.)
+      setSessions([]);
     } finally {
+      clearTimeout(timeoutId);
       setSessionsLoading(false);
     }
   }, []);
@@ -1773,6 +1778,17 @@ function WorkspacePageInner() {
     });
   }, []);
 
+  const handleGenerateFromEntry = useCallback((objectName: string, entryId: string) => {
+    const msg = `Generate images for ${objectName} entry ${entryId}. ` +
+      `Look up the entry in the shot list and use both the Description and Notes fields (plus Generation Prompt if present) to build the prompt. Follow the production workflow for image generation.`;
+    setActivePath(null);
+    setContent({ kind: "none" });
+    handleCloseEntry();
+    requestAnimationFrame(() => {
+      void chatRef.current?.sendNewMessage(msg);
+    });
+  }, [handleCloseEntry]);
+
   // Derive the active session's title for the header / right sidebar
   const activeSessionTitle = useMemo(() => {
     if (!activeSessionId) {return undefined;}
@@ -2217,6 +2233,7 @@ function WorkspacePageInner() {
             handleNavigateToObject(objName);
           }}
           onRefresh={refreshCurrentObject}
+          onGenerate={() => handleGenerateFromEntry(entryModal.objectName, entryModal.entryId)}
         />
       )}
     </div>
@@ -2627,6 +2644,7 @@ function ContentRenderer({
           onNavigateToObject={onNavigateToObject}
           onRefreshObject={onRefreshObject}
           onOpenEntry={onOpenEntry}
+          onSendToChat={onSendCommand}
         />
       );
 
@@ -2803,12 +2821,14 @@ function ObjectView({
   onNavigateToObject,
   onRefreshObject,
   onOpenEntry,
+  onSendToChat,
 }: {
   data: ObjectData;
   members?: Array<{ id: string; name: string; email: string; role: string }>;
   onNavigateToObject: (objectName: string) => void;
   onRefreshObject: () => void;
   onOpenEntry?: (objectName: string, entryId: string) => void;
+  onSendToChat?: (message: string) => void;
 }) {
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -3029,6 +3049,36 @@ function ObjectView({
     void fetchEntries();
     onRefreshObject();
   }, [fetchEntries, onRefreshObject]);
+
+  const handleGenerateEntry = useCallback((entry: Record<string, unknown>) => {
+    if (!onSendToChat) return;
+    const findField = (keywords: string[]) => {
+      for (const kw of keywords) {
+        const match = data.fields.find((f) => f.name.toLowerCase().includes(kw));
+        if (match) {
+          const val = entry[match.name];
+          if (val != null && String(val).trim()) return String(val).trim();
+        }
+      }
+      return "";
+    };
+    const genPrompt = findField(["generation prompt", "generation_prompt", "prompt"]);
+    const description = findField(["description", "desc"]);
+    const notes = findField(["notes", "note"]);
+    const promptParts = [genPrompt, description, notes].filter(Boolean);
+    const prompt = promptParts.length > 0 ? promptParts.join(". ") : "";
+    const shotNum = findField(["shot #", "shot_number", "shot"]);
+    const sceneNum = findField(["scene #", "scene_number", "scene"]);
+
+    let msg = "Generate images for";
+    if (sceneNum) msg += ` scene ${sceneNum}`;
+    if (shotNum) msg += ` shot ${shotNum}`;
+    if (!sceneNum && !shotNum) msg += ` this ${data.object.name} entry`;
+    if (prompt) msg += `. Use the following prompt: ${prompt}`;
+    msg += ". Follow the production workflow for image generation.";
+
+    onSendToChat(msg);
+  }, [onSendToChat, data.fields, data.object.name]);
 
   // Use entries from server (already filtered server-side)
   const filteredEntries = entries;
@@ -3431,6 +3481,7 @@ function ObjectView({
             onPageSizeChange: handlePageSizeChange,
           }}
           onServerSearch={handleServerSearch}
+          onGenerateEntry={onSendToChat ? handleGenerateEntry : undefined}
         />
       )}
       {currentViewType === "calendar" && (

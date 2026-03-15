@@ -80,8 +80,11 @@ function ReportIcon() {
 function CameraIcon() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
-      <circle cx="12" cy="13" r="3" />
+      {/* Side-view film camera: body, lens, viewfinder, film reel */}
+      <rect x="5" y="8" width="11" height="9" rx="1" />
+      <circle cx="9" cy="12.5" r="2" />
+      <rect x="4" y="6" width="3" height="3" rx="0.5" />
+      <circle cx="18" cy="12.5" r="2.5" />
     </svg>
   );
 }

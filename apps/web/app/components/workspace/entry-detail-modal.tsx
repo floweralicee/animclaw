@@ -66,6 +66,8 @@ type EntryDetailModalProps = {
   onNavigateObject?: (objectName: string) => void;
   /** Called after an edit or delete to refresh parent data. */
   onRefresh?: () => void;
+  /** Generate images/video for this entry (sends prompt to chat). */
+  onGenerate?: () => void;
 };
 
 // --- Helpers ---
@@ -449,6 +451,7 @@ export function EntryDetailModal({
   onNavigateEntry,
   onNavigateObject,
   onRefresh,
+  onGenerate,
 }: EntryDetailModalProps) {
   const [data, setData] = useState<EntryDetailData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -605,6 +608,18 @@ export function EntryDetailModal({
             </h2>
           </div>
           <div className="flex items-center gap-1 flex-shrink-0">
+            {onGenerate && (
+              <button
+                type="button"
+                onClick={onGenerate}
+                className="px-2.5 py-1 rounded-lg flex items-center gap-1.5 text-xs font-medium flex-shrink-0"
+                style={{ background: "var(--color-accent)", color: "white" }}
+                title="Generate images for this entry"
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3Z" /><circle cx="12" cy="13" r="3" /></svg>
+                Generate
+              </button>
+            )}
             {/* Delete button */}
             <button
             type="button"

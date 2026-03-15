@@ -57,6 +57,8 @@ type ObjectTableProps = {
 	serverPagination?: ServerPaginationProps;
 	/** Server-side search callback. */
 	onServerSearch?: (query: string) => void;
+	/** Generate images/video for this entry (sends prompt to chat). */
+	onGenerateEntry?: (entry: EntryRow) => void;
 };
 
 type EntryRow = Record<string, unknown> & { entry_id?: string };
@@ -588,6 +590,7 @@ export function ObjectTable({
 	onColumnVisibilityChanged,
 	serverPagination,
 	onServerSearch,
+	onGenerateEntry,
 }: ObjectTableProps) {
 	const [rowSelection, setRowSelection] = useState<Record<string, boolean>>({});
 	const [showAddModal, setShowAddModal] = useState(false);
@@ -796,6 +799,13 @@ export function ObjectTable({
 					icon: <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" /><circle cx="12" cy="12" r="3" /></svg>,
 				});
 			}
+			if (onGenerateEntry) {
+				actions.push({
+					label: "Generate",
+					onClick: (r) => onGenerateEntry(r),
+					icon: <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3Z" /><circle cx="12" cy="13" r="3" /></svg>,
+				});
+			}
 			actions.push({
 				label: "Delete",
 				variant: "destructive",
@@ -804,7 +814,7 @@ export function ObjectTable({
 			});
 			return actions;
 		},
-		[onEntryClick, handleDeleteEntry],
+		[onEntryClick, handleDeleteEntry, onGenerateEntry],
 	);
 
 	// Column reorder handler

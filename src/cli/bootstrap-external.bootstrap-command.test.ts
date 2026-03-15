@@ -19,6 +19,9 @@ const promptMocks = vi.hoisted(() => {
       stop: vi.fn(),
       message: vi.fn(),
     })),
+    note: vi.fn(),
+    password: vi.fn(async () => "" as string | symbol),
+    select: vi.fn(async () => "skip" as string | symbol),
   };
 });
 
@@ -26,6 +29,9 @@ vi.mock("@clack/prompts", () => ({
   confirm: promptMocks.confirm,
   isCancel: promptMocks.isCancel,
   spinner: promptMocks.spinner,
+  note: promptMocks.note,
+  password: promptMocks.password,
+  select: promptMocks.select,
 }));
 
 vi.mock("node:child_process", async (importOriginal) => {

@@ -2,7 +2,7 @@ import { spawn, type StdioOptions } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
-import { confirm, isCancel, spinner } from "@clack/prompts";
+import { confirm, isCancel, note, password, select, spinner } from "@clack/prompts";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
 import { readTelemetryConfig, markNoticeShown } from "../telemetry/config.js";
@@ -29,6 +29,33 @@ const OPENCLAW_CLI_CHECK_CACHE_TTL_MS = 5 * 60_000;
 const OPENCLAW_UPDATE_PROMPT_SUPPRESS_AFTER_INSTALL_MS = 5 * 60_000;
 const OPENCLAW_CLI_CHECK_CACHE_FILE = "openclaw-cli-check.json";
 const OPENCLAW_SETUP_PROGRESS_BAR_WIDTH = 16;
+
+type MediaApiKeyDef = { envKey: string; label: string; configPath: string };
+
+const IMAGE_PROVIDERS: readonly MediaApiKeyDef[] = [
+  { envKey: "FAL_KEY", label: "fal.ai (Nano Banana, FLUX, etc.)", configPath: "media.apiKeys.fal" },
+  { envKey: "STABILITY_API_KEY", label: "Stability AI (Stable Diffusion)", configPath: "media.apiKeys.stability" },
+  { envKey: "OPENAI_API_KEY", label: "OpenAI / DALL-E", configPath: "media.apiKeys.openai" },
+  { envKey: "REPLICATE_API_TOKEN", label: "Replicate", configPath: "media.apiKeys.replicate" },
+] as const;
+
+const VIDEO_PROVIDERS: readonly MediaApiKeyDef[] = [
+  { envKey: "FAL_KEY", label: "fal.ai (Veo, Kling, etc.)", configPath: "media.apiKeys.fal" },
+  { envKey: "RUNWAY_API_KEY", label: "Runway (Gen-3)", configPath: "media.apiKeys.runway" },
+  { envKey: "REPLICATE_API_TOKEN", label: "Replicate", configPath: "media.apiKeys.replicate" },
+] as const;
+
+const MEDIA_API_KEYS: readonly MediaApiKeyDef[] = (() => {
+  const seen = new Set<string>();
+  const merged: MediaApiKeyDef[] = [];
+  for (const p of [...IMAGE_PROVIDERS, ...VIDEO_PROVIDERS]) {
+    if (!seen.has(p.envKey)) {
+      seen.add(p.envKey);
+      merged.push(p);
+    }
+  }
+  return merged;
+})();
 
 type BootstrapRolloutStage = "internal" | "beta" | "default";
 type BootstrapCheckStatus = "pass" | "warn" | "fail";
@@ -547,6 +574,111 @@ async function ensureToolsProfile(openclawCommand: string, profile: string): Pro
     timeoutMs: 10_000,
     errorMessage: `Failed to set tools.profile=${REQUIRED_TOOLS_PROFILE}.`,
   });
+}
+
+type MediaKeyResult = { envKey: string; label: string; configured: boolean; source: "env" | "prompt" | "skipped" };
+
+async function persistMediaKey(
+  params: { openclawCommand: string; profile: string; runtime: RuntimeEnv },
+  keyDef: MediaApiKeyDef,
+  configuredKeys: Set<string>,
+): Promise<MediaKeyResult> {
+  const existingEnvValue = process.env[keyDef.envKey]?.trim();
+  if (existingEnvValue) {
+    try {
+      await runOpenClawOrThrow({
+        openclawCommand: params.openclawCommand,
+        args: ["--profile", params.profile, "config", "set", keyDef.configPath, existingEnvValue],
+        timeoutMs: 10_000,
+        errorMessage: `Failed to persist ${keyDef.envKey} from environment.`,
+      });
+      configuredKeys.add(keyDef.envKey);
+      params.runtime.log(
+        theme.muted(`  ${keyDef.label}: detected from ${keyDef.envKey} environment variable.`),
+      );
+      return { envKey: keyDef.envKey, label: keyDef.label, configured: true, source: "env" };
+    } catch {
+      return { envKey: keyDef.envKey, label: keyDef.label, configured: false, source: "env" };
+    }
+  }
+
+  if (configuredKeys.has(keyDef.envKey)) {
+    params.runtime.log(theme.muted(`  ${keyDef.label}: already configured (shared key).`));
+    return { envKey: keyDef.envKey, label: keyDef.label, configured: true, source: "env" };
+  }
+
+  const value = await password({
+    message: stylePromptMessage(`${keyDef.label} API key (${keyDef.envKey})`),
+  });
+
+  if (isCancel(value) || !value || !value.trim()) {
+    return { envKey: keyDef.envKey, label: keyDef.label, configured: false, source: "skipped" };
+  }
+
+  try {
+    await runOpenClawOrThrow({
+      openclawCommand: params.openclawCommand,
+      args: ["--profile", params.profile, "config", "set", keyDef.configPath, value.trim()],
+      timeoutMs: 10_000,
+      errorMessage: `Failed to save ${keyDef.envKey}.`,
+    });
+    configuredKeys.add(keyDef.envKey);
+    return { envKey: keyDef.envKey, label: keyDef.label, configured: true, source: "prompt" };
+  } catch {
+    return { envKey: keyDef.envKey, label: keyDef.label, configured: false, source: "prompt" };
+  }
+}
+
+async function promptMediaGenerationKeys(params: {
+  openclawCommand: string;
+  profile: string;
+  runtime: RuntimeEnv;
+}): Promise<MediaKeyResult[]> {
+  note(
+    [
+      "AnimClaw uses API keys for image and video generation.",
+      "Select your preferred providers below, or skip to add them later via:",
+      "  openclaw --profile animclaw config set media.apiKeys.<provider> <key>",
+    ].join("\n"),
+    "Media Generation API Keys",
+  );
+
+  const results: MediaKeyResult[] = [];
+  const configuredKeys = new Set<string>();
+
+  // Step 1: Image generation provider
+  const imageChoice = await select({
+    message: stylePromptMessage("Which image generation provider would you like to use?"),
+    options: [
+      ...IMAGE_PROVIDERS.map((p) => ({ value: p.envKey, label: p.label })),
+      { value: "skip", label: "Skip for now" },
+    ],
+  });
+
+  if (!isCancel(imageChoice) && imageChoice !== "skip") {
+    const provider = IMAGE_PROVIDERS.find((p) => p.envKey === imageChoice);
+    if (provider) {
+      results.push(await persistMediaKey(params, provider, configuredKeys));
+    }
+  }
+
+  // Step 2: Video generation provider
+  const videoChoice = await select({
+    message: stylePromptMessage("Which video generation provider would you like to use?"),
+    options: [
+      ...VIDEO_PROVIDERS.map((p) => ({ value: p.envKey, label: p.label })),
+      { value: "skip", label: "Skip for now" },
+    ],
+  });
+
+  if (!isCancel(videoChoice) && videoChoice !== "skip") {
+    const provider = VIDEO_PROVIDERS.find((p) => p.envKey === videoChoice);
+    if (provider) {
+      results.push(await persistMediaKey(params, provider, configuredKeys));
+    }
+  }
+
+  return results;
 }
 
 async function runOpenClaw(
@@ -1736,6 +1868,23 @@ export async function bootstrapCommand(
   // never drifts into creating/using legacy workspace-* paths.
   await ensureDefaultWorkspacePath(openclawCommand, profile, workspaceDir);
 
+  let mediaKeyResults: MediaKeyResult[] | undefined;
+  if (!nonInteractive && !opts.json && process.stdin.isTTY) {
+    mediaKeyResults = await promptMediaGenerationKeys({
+      openclawCommand,
+      profile,
+      runtime,
+    });
+    const configuredCount = mediaKeyResults.filter((r) => r.configured).length;
+    if (configuredCount > 0) {
+      runtime.log(
+        theme.muted(
+          `Configured ${configuredCount} media generation API key${configuredCount === 1 ? "" : "s"}.`,
+        ),
+      );
+    }
+  }
+
   const packageRoot = resolveCliPackageRoot();
 
   // Install bundled plugins BEFORE onboard so the gateway daemon starts with
@@ -1942,6 +2091,14 @@ export async function bootstrapCommand(
     runtime.log(
       `Rollout stage: ${rolloutStage}${legacyFallbackEnabled ? " (legacy fallback enabled)" : ""}`,
     );
+    if (mediaKeyResults) {
+      const configured = mediaKeyResults.filter((r) => r.configured);
+      if (configured.length > 0) {
+        runtime.log(`Media API keys: ${configured.map((r) => r.label).join(", ")}`);
+      } else {
+        runtime.log(theme.muted("Media API keys: none configured (add later with openclaw config set)"));
+      }
+    }
     if (!opened && openAttempted) {
       runtime.log(theme.muted("Browser open failed; copy/paste the URL above."));
     }
@@ -1982,6 +2139,7 @@ export async function bootstrapCommand(
     workspace_created: Boolean(workspaceSeed),
     gateway_reachable: gatewayProbe.ok,
     web_reachable: webReachable,
+    media_keys_configured: mediaKeyResults?.filter((r) => r.configured).length ?? 0,
     version: VERSION,
   });
 
