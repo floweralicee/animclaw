@@ -81,8 +81,9 @@ async function animateIronBanner(): Promise<void> {
 
   for (let frame = 1; frame < totalFrames; frame++) {
     await sleep(frameMs);
-    // Move cursor up to overwrite the previous frame
-    process.stdout.write(`\x1b[${lineCount}A\r`);
+    // Move cursor up and clear from cursor to end of screen so we fully overwrite
+    // the previous frame (prevents stacked/ghosted logos when running bootstrap etc.)
+    process.stdout.write(`\x1b[${lineCount}A\x1b[J`);
     process.stdout.write(renderGradientFrame(ANIMCLAW_ASCII, frame) + "\n");
   }
 }
