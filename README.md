@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://animclaw.com">
-    <img src="assets/animclaw-hero.png" alt="AnimClaw — AI CRM, hosted locally on your Mac. Built on OpenClaw." width="680" />
+    <img src="assets/animclaw-hero.png" alt="AnimClaw — Your own AI production team, hosted locally on your Mac. Built on OpenClaw." width="680" />
   </a>
 </p>
 
