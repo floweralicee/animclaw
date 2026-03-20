@@ -28,6 +28,8 @@ import { BrowserPreview } from "../components/workspace/browser-preview";
 import { EmptyState } from "../components/workspace/empty-state";
 import { ReportViewer } from "../components/charts/report-viewer";
 import { ChatPanel, type ChatPanelHandle, type SubagentSpawnInfo } from "../components/chat-panel";
+import { Whiteboard } from "../components/whiteboard";
+import type { UIMessage } from "ai";
 import { EntryDetailModal } from "../components/workspace/entry-detail-modal";
 import { useSearchIndex } from "@/lib/search-index";
 import { parseWorkspaceLink, isWorkspaceLink, parseUrlState, buildUrl, buildWorkspaceSyncParams, type WorkspaceUrlState } from "@/lib/workspace-links";
@@ -215,7 +217,7 @@ function rawFileUrl(path: string): string {
 
 const LEFT_SIDEBAR_MIN = 200;
 const LEFT_SIDEBAR_MAX = 480;
-const RIGHT_SIDEBAR_MIN = 260;
+const RIGHT_SIDEBAR_MIN = 320;
 const RIGHT_SIDEBAR_MAX = 900;
 const STORAGE_LEFT = "animclaw-workspace-left-sidebar-width";
 const STORAGE_RIGHT = "animclaw-workspace-right-sidebar-width";
@@ -546,10 +548,31 @@ function WorkspacePageInner() {
     setTabState((prev) => openTab(prev, tab));
   }, []);
 
+  // Messages forwarded from the main ChatPanel, used to populate the Whiteboard.
+  const [chatMessages, setChatMessages] = useState<UIMessage[]>([]);
+  // Images attached in the chat panel, shown on the whiteboard.
+  const [chatImages, setChatImages] = useState<Array<{ id: string; url: string; label: string }>>([]);
+
+  const handleChatImageAttached = useCallback((id: string, serverUrl: string, name: string) => {
+    setChatImages((prev) => {
+      if (prev.some((img) => img.id === id)) return prev;
+      return [...prev, { id, url: serverUrl, label: name }];
+    });
+  }, []);
+
+  const handleChatImageRemoved = useCallback((_id: string) => {
+    // Don't remove from whiteboard — let the user dismiss it there.
+    // The image stays visible on the whiteboard even after chat attachment is removed.
+  }, []);
+
+  const handleWhiteboardImageDoubleClick = useCallback((content: string, label: string) => {
+    void chatRef.current?.addWhiteboardImage?.(content, label);
+  }, []);
+
   // Resizable sidebar widths (desktop only; persisted in localStorage).
   // Use static defaults so server and client match on first render (avoid hydration mismatch).
-  const [leftSidebarWidth, setLeftSidebarWidth] = useState(260);
-  const [rightSidebarWidth, setRightSidebarWidth] = useState(320);
+  const [leftSidebarWidth, setLeftSidebarWidth] = useState(220);
+  const [rightSidebarWidth, setRightSidebarWidth] = useState(400);
   useEffect(() => {
     const left = window.localStorage.getItem(STORAGE_LEFT);
     const nLeft = left ? parseInt(left, 10) : NaN;
@@ -2015,115 +2038,130 @@ function WorkspacePageInner() {
           {showMainChat ? (
             /* Main chat view (default when no file is selected) */
             <>
-              <div className="flex-1 flex flex-col min-w-0" style={{ background: "var(--color-main-bg)" }}>
-                <ChatPanel
-                  key={activeSubagent?.childSessionKey ?? "main"}
-                  ref={activeSubagent ? undefined : chatRef}
-                  sessionTitle={activeSessionTitle}
-                  initialSessionId={activeSessionId ?? undefined}
-                  onActiveSessionChange={activeSubagent ? undefined : (id) => {
-                    setActiveSessionId(id);
-                    setActiveSubagentKey(null);
-                    setBrowserPreviewUrl(null);
-                  }}
-                  onSessionsChange={activeSubagent ? undefined : refreshSessions}
-                  onSubagentSpawned={activeSubagent ? undefined : handleSubagentSpawned}
-                  onSubagentClick={handleSubagentClickFromChat}
-                  onBrowserToolNavigate={activeSubagent ? undefined : setBrowserPreviewUrl}
-                  onFilePathClick={handleFilePathClickFromChat}
-                  onDeleteSession={activeSubagent ? undefined : handleDeleteSession}
-                  onRenameSession={activeSubagent ? undefined : handleRenameSession}
-                  compact={isMobile}
-                  sessionKey={activeSubagent?.childSessionKey}
-                  subagentTask={activeSubagent?.task}
-                  subagentLabel={activeSubagent?.label}
-                  onBack={activeSubagent ? handleBackFromSubagent : undefined}
-                />
-              </div>
-              {/* Chat sessions sidebar — static on desktop, drawer overlay on mobile */}
               {isMobile ? (
-                chatSessionsOpen && (
-                  <ChatSessionsSidebar
-                    sessions={sessions}
-                    activeSessionId={activeSessionId}
-                    activeSessionTitle={activeSessionTitle}
-                    streamingSessionIds={streamingSessionIds}
-                    subagents={subagents}
-                    activeSubagentKey={activeSubagentKey}
-                    loading={sessionsLoading}
-                    onSelectSession={(sessionId) => {
-                      setActiveSessionId(sessionId);
-                      setActiveSubagentKey(null);
-                      setBrowserPreviewUrl(null);
-                      void chatRef.current?.loadSession(sessionId);
-                    }}
-                    onNewSession={() => {
-                      setActiveSessionId(null);
-                      setActiveSubagentKey(null);
-                      setBrowserPreviewUrl(null);
-                      void chatRef.current?.newSession();
-                      setChatSessionsOpen(false);
-                    }}
-                    onSelectSubagent={handleSelectSubagent}
-                    onDeleteSession={handleDeleteSession}
-                    onRenameSession={handleRenameSession}
-                    mobile
-                    onClose={() => setChatSessionsOpen(false)}
-                  />
-                )
-              ) : (
+                /* Mobile: Whiteboard on top + ChatPanel below + sessions drawer */
                 <>
-                  {!rightSidebarCollapsed && (
-                  <div
-                    className="flex shrink-0 flex-col relative"
-                    style={{ width: rightSidebarWidth, minWidth: rightSidebarWidth, background: "var(--color-sidebar-bg)" }}
-                  >
-                    <ResizeHandle
-                      mode="right"
-                      containerRef={layoutRef}
-                      min={RIGHT_SIDEBAR_MIN}
-                      max={RIGHT_SIDEBAR_MAX}
-                      onResize={setRightSidebarWidth}
-                    />
-                    {browserPreviewUrl ? (
-                      <BrowserPreview
-                        url={browserPreviewUrl}
-                        onClose={() => setBrowserPreviewUrl(null)}
-                      />
-                    ) : chatSidebarPreview ? (
-                      <ChatSidebarPreview
-                        preview={chatSidebarPreview}
-                        onClose={() => setChatSidebarPreview(null)}
-                      />
-                    ) : (
-                      <ChatSessionsSidebar
-                        sessions={sessions}
-                        activeSessionId={activeSessionId}
-                        activeSessionTitle={activeSessionTitle}
-                        streamingSessionIds={streamingSessionIds}
-                        subagents={subagents}
-                        activeSubagentKey={activeSubagentKey}
-                        loading={sessionsLoading}
-                        onSelectSession={(sessionId) => {
-                          setActiveSessionId(sessionId);
+                  <div className="flex-1 flex flex-col min-w-0 min-h-0" style={{ background: "var(--color-main-bg)" }}>
+                    <div className="shrink-0 flex h-[min(38vh,280px)] min-h-[140px] flex-col border-b overflow-hidden" style={{ borderColor: "var(--color-border)" }}>
+                      <Whiteboard messages={chatMessages} externalImages={chatImages} onImageDoubleClick={handleWhiteboardImageDoubleClick} workspaceId={workspaceName} />
+                    </div>
+                    <div className="flex-1 flex flex-col min-h-0 min-w-0">
+                      <ChatPanel
+                        key={activeSubagent?.childSessionKey ?? "main"}
+                        ref={activeSubagent ? undefined : chatRef}
+                        sessionTitle={activeSessionTitle}
+                        initialSessionId={activeSessionId ?? undefined}
+                        onActiveSessionChange={activeSubagent ? undefined : (id) => {
+                          setActiveSessionId(id);
                           setActiveSubagentKey(null);
                           setBrowserPreviewUrl(null);
-                          void chatRef.current?.loadSession(sessionId);
                         }}
-                        onNewSession={() => {
-                          setActiveSessionId(null);
-                          setActiveSubagentKey(null);
-                          setBrowserPreviewUrl(null);
-                          void chatRef.current?.newSession();
-                        }}
-                        onSelectSubagent={handleSelectSubagent}
-                        onDeleteSession={handleDeleteSession}
-                        onRenameSession={handleRenameSession}
-                        onCollapse={() => setRightSidebarCollapsed(true)}
-                        width={rightSidebarWidth}
+                        onSessionsChange={activeSubagent ? undefined : refreshSessions}
+                        onSubagentSpawned={activeSubagent ? undefined : handleSubagentSpawned}
+                        onSubagentClick={handleSubagentClickFromChat}
+                        onBrowserToolNavigate={activeSubagent ? undefined : setBrowserPreviewUrl}
+                        onFilePathClick={handleFilePathClickFromChat}
+                        onDeleteSession={activeSubagent ? undefined : handleDeleteSession}
+                        onRenameSession={activeSubagent ? undefined : handleRenameSession}
+                        compact
+                        sessionKey={activeSubagent?.childSessionKey}
+                        subagentTask={activeSubagent?.task}
+                        subagentLabel={activeSubagent?.label}
+                        onBack={activeSubagent ? handleBackFromSubagent : undefined}
+                        onMessagesChange={setChatMessages}
+                        onImageAttached={handleChatImageAttached}
+                        onImageRemoved={handleChatImageRemoved}
                       />
-                    )}
+                    </div>
                   </div>
+                  {chatSessionsOpen && (
+                    <ChatSessionsSidebar
+                      sessions={sessions}
+                      activeSessionId={activeSessionId}
+                      activeSessionTitle={activeSessionTitle}
+                      streamingSessionIds={streamingSessionIds}
+                      subagents={subagents}
+                      activeSubagentKey={activeSubagentKey}
+                      loading={sessionsLoading}
+                      onSelectSession={(sessionId) => {
+                        setActiveSessionId(sessionId);
+                        setActiveSubagentKey(null);
+                        setBrowserPreviewUrl(null);
+                        void chatRef.current?.loadSession(sessionId);
+                      }}
+                      onNewSession={() => {
+                        setActiveSessionId(null);
+                        setActiveSubagentKey(null);
+                        setBrowserPreviewUrl(null);
+                        void chatRef.current?.newSession();
+                        setChatSessionsOpen(false);
+                      }}
+                      onSelectSubagent={handleSelectSubagent}
+                      onDeleteSession={handleDeleteSession}
+                      onRenameSession={handleRenameSession}
+                      mobile
+                      onClose={() => setChatSessionsOpen(false)}
+                    />
+                  )}
+                </>
+              ) : (
+                /* Desktop: Whiteboard in main area + ChatPanel in right sidebar */
+                <>
+                  {/* Whiteboard — visual canvas that mirrors what the AI is building */}
+                  <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+                    <Whiteboard messages={chatMessages} externalImages={chatImages} onImageDoubleClick={handleWhiteboardImageDoubleClick} workspaceId={workspaceName} />
+                  </div>
+                  {/* Right sidebar: ChatPanel (or BrowserPreview / ChatSidebarPreview) */}
+                  {!rightSidebarCollapsed && (
+                    <div
+                      className="flex shrink-0 flex-col relative"
+                      style={{ width: rightSidebarWidth, minWidth: rightSidebarWidth, background: "var(--color-sidebar-bg)" }}
+                    >
+                      <ResizeHandle
+                        mode="right"
+                        containerRef={layoutRef}
+                        min={RIGHT_SIDEBAR_MIN}
+                        max={RIGHT_SIDEBAR_MAX}
+                        onResize={setRightSidebarWidth}
+                      />
+                      {browserPreviewUrl ? (
+                        <BrowserPreview
+                          url={browserPreviewUrl}
+                          onClose={() => setBrowserPreviewUrl(null)}
+                        />
+                      ) : chatSidebarPreview ? (
+                        <ChatSidebarPreview
+                          preview={chatSidebarPreview}
+                          onClose={() => setChatSidebarPreview(null)}
+                        />
+                      ) : (
+                        <ChatPanel
+                          key={activeSubagent?.childSessionKey ?? "main"}
+                          ref={activeSubagent ? undefined : chatRef}
+                          sessionTitle={activeSessionTitle}
+                          initialSessionId={activeSessionId ?? undefined}
+                          onActiveSessionChange={activeSubagent ? undefined : (id) => {
+                            setActiveSessionId(id);
+                            setActiveSubagentKey(null);
+                            setBrowserPreviewUrl(null);
+                          }}
+                          onSessionsChange={activeSubagent ? undefined : refreshSessions}
+                          onSubagentSpawned={activeSubagent ? undefined : handleSubagentSpawned}
+                          onSubagentClick={handleSubagentClickFromChat}
+                          onBrowserToolNavigate={activeSubagent ? undefined : setBrowserPreviewUrl}
+                          onFilePathClick={handleFilePathClickFromChat}
+                          onDeleteSession={activeSubagent ? undefined : handleDeleteSession}
+                          onRenameSession={activeSubagent ? undefined : handleRenameSession}
+                          sessionKey={activeSubagent?.childSessionKey}
+                          subagentTask={activeSubagent?.task}
+                          subagentLabel={activeSubagent?.label}
+                          onBack={activeSubagent ? handleBackFromSubagent : undefined}
+                          onMessagesChange={setChatMessages}
+                          onImageAttached={handleChatImageAttached}
+                          onImageRemoved={handleChatImageRemoved}
+                        />
+                      )}
+                    </div>
                   )}
                   {rightSidebarCollapsed && (
                     <div className="shrink-0 flex flex-col items-center pt-2.5 px-1.5">
@@ -2132,7 +2170,7 @@ function WorkspacePageInner() {
                         onClick={() => setRightSidebarCollapsed(false)}
                         className="p-1.5 rounded-md transition-colors hover:bg-black/5"
                         style={{ color: "var(--color-text-muted)" }}
-                        title="Show chat sidebar (⌘⇧B)"
+                        title="Show chat panel (⌘⇧B)"
                       >
                         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                           <rect width="18" height="18" x="3" y="3" rx="2" />
