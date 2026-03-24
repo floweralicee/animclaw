@@ -28,6 +28,7 @@ import {
 	DropdownMenuTrigger,
 } from "./ui/dropdown-menu";
 import { UnicodeSpinner } from "./unicode-spinner";
+import { ChatSessionsSidebar } from "./workspace/chat-sessions-sidebar";
 
 // ── Prompt suggestions for new chat hero ──
 
@@ -652,6 +653,8 @@ export type ChatPanelHandle = {
 	sendNewMessage: (text: string) => Promise<void>;
 	/** Insert a file mention into the chat editor (e.g. from sidebar drag). */
 	insertFileMention?: (name: string, path: string) => void;
+	/** Fetch an image from the given URL/data-URL and attach it to the chat. */
+	addWhiteboardImage?: (content: string, label: string) => Promise<void>;
 };
 
 export type FileContext = {
@@ -723,6 +726,12 @@ type ChatPanelProps = {
 	subagentLabel?: string;
 	/** Back button handler (subagent mode only). */
 	onBack?: () => void;
+	/** Called whenever the message list changes (e.g. to feed a Whiteboard). */
+	onMessagesChange?: (messages: UIMessage[]) => void;
+	/** Called when an image attachment finishes uploading (server URL ready). */
+	onImageAttached?: (id: string, serverUrl: string, name: string) => void;
+	/** Called when an image attachment is removed from the chat. */
+	onImageRemoved?: (id: string) => void;
 };
 
 export const ChatPanel = forwardRef<ChatPanelHandle, ChatPanelProps>(
@@ -739,12 +748,15 @@ export const ChatPanel = forwardRef<ChatPanelHandle, ChatPanelProps>(
 			onSubagentClick,
 			onFilePathClick,
 			onBrowserToolNavigate,
-			onDeleteSession,
-			onRenameSession: _onRenameSession,
-			sessionKey: subagentSessionKey,
+		onDeleteSession,
+		onRenameSession,
+		sessionKey: subagentSessionKey,
 			subagentTask,
 			subagentLabel,
 			onBack,
+			onMessagesChange,
+			onImageAttached,
+			onImageRemoved,
 		},
 		ref,
 	) {
@@ -790,6 +802,31 @@ export const ChatPanel = forwardRef<ChatPanelHandle, ChatPanelProps>(
 		// ── Message queue (messages to send after current run completes) ──
 		const [queuedMessages, setQueuedMessages] = useState<QueuedMessage[]>([]);
 		const [rawView, _setRawView] = useState(false);
+
+		// ── History sidebar ──
+		const [showHistorySidebar, setShowHistorySidebar] = useState(false);
+		const [allSessions, setAllSessions] = useState<Array<{ id: string; title: string; createdAt: number; updatedAt: number; messageCount: number }>>([]);
+		const [sessionsLoading, setSessionsLoading] = useState(false);
+
+		const fetchAllSessions = useCallback(async () => {
+			setSessionsLoading(true);
+			try {
+				const res = await fetch("/api/web-sessions");
+				const data = await res.json();
+				setAllSessions(data.sessions ?? []);
+			} catch {
+				// ignore
+			} finally {
+				setSessionsLoading(false);
+			}
+		}, []);
+
+		// Refresh sessions list when sidebar opens or sessions change
+		useEffect(() => {
+			if (showHistorySidebar) {
+				void fetchAllSessions();
+			}
+		}, [showHistorySidebar, fetchAllSessions]);
 
 		// ── Hero state (new chat screen) ──
 		const [greeting, setGreeting] = useState("");
@@ -861,6 +898,11 @@ export const ChatPanel = forwardRef<ChatPanelHandle, ChatPanelProps>(
 
 		const { messages, sendMessage, status, stop, error, setMessages } =
 			useChat({ transport });
+
+		// Forward messages to parent (e.g. Whiteboard) whenever they change.
+		useEffect(() => {
+			onMessagesChange?.(messages);
+		}, [messages, onMessagesChange]);
 
 		const isStreaming =
 			status === "streaming" ||
@@ -1406,17 +1448,19 @@ export const ChatPanel = forwardRef<ChatPanelHandle, ChatPanelProps>(
 						.catch(() => {});
 				}
 
-				onSessionsChange?.();
-			}
-			prevStatusRef.current = status;
-		}, [
-			status,
-			messages,
-			currentSessionId,
-			filePath,
-			onFileChanged,
-			onSessionsChange,
-		]);
+			onSessionsChange?.();
+			void fetchAllSessions();
+		}
+		prevStatusRef.current = status;
+	}, [
+		status,
+		messages,
+		currentSessionId,
+		filePath,
+		onFileChanged,
+		onSessionsChange,
+		fetchAllSessions,
+	]);
 
 		// ── Empty-stream error detection ──
 		// When the stream completes (submitted/streaming → ready) but no
@@ -1452,6 +1496,9 @@ export const ChatPanel = forwardRef<ChatPanelHandle, ChatPanelProps>(
 
 		// Ref for handleNewSession so handleEditorSubmit doesn't depend on the hook order
 		const handleNewSessionRef = useRef<() => void>(() => {});
+		// Ref so addWhiteboardImage (in useImperativeHandle) can call uploadAndAttachNativeFiles
+		// even though it's declared later in the file.
+		const uploadAndAttachNativeFilesRef = useRef<(files: FileList | File[]) => void>(() => {});
 
 		/** Submit from the Tiptap editor (called on Enter or send button).
 		 *  `overrideAttachments` is used by the queue system to pass saved attachments directly. */
@@ -1716,29 +1763,43 @@ export const ChatPanel = forwardRef<ChatPanelHandle, ChatPanelProps>(
 		// Keep the ref in sync so handleEditorSubmit can call it
 		handleNewSessionRef.current = handleNewSession;
 
-		useImperativeHandle(
-			ref,
-			() => ({
-			loadSession: handleSessionSelect,
-			newSession: async () => { handleNewSession(); },
-				sendNewMessage: async (text: string) => {
-					handleNewSession();
-					const title =
-						text.length > 60 ? text.slice(0, 60) + "..." : text;
-					const sessionId = await createSession(title);
-					setCurrentSessionId(sessionId);
-					sessionIdRef.current = sessionId;
-					onActiveSessionChange?.(sessionId);
-					onSessionsChange?.();
-					userScrolledAwayRef.current = false;
-					void sendMessage({ text });
-				},
-				insertFileMention: (name: string, path: string) => {
-					editorRef.current?.insertFileMention(name, path);
-				},
-			}),
-			[handleSessionSelect, handleNewSession, createSession, onActiveSessionChange, onSessionsChange, sendMessage],
-		);
+	useImperativeHandle(
+		ref,
+		() => ({
+		loadSession: handleSessionSelect,
+		newSession: async () => { handleNewSession(); },
+			sendNewMessage: async (text: string) => {
+				handleNewSession();
+				const title =
+					text.length > 60 ? text.slice(0, 60) + "..." : text;
+				const sessionId = await createSession(title);
+				setCurrentSessionId(sessionId);
+				sessionIdRef.current = sessionId;
+				onActiveSessionChange?.(sessionId);
+				onSessionsChange?.();
+				userScrolledAwayRef.current = false;
+				void sendMessage({ text });
+			},
+			insertFileMention: (name: string, path: string) => {
+				editorRef.current?.insertFileMention(name, path);
+			},
+			addWhiteboardImage: async (content: string, label: string) => {
+				try {
+					// Fetch the image (works for data URLs, blob URLs, and server URLs)
+					const res = await fetch(content);
+					const blob = await res.blob();
+					const ext = blob.type.split("/")[1] || "png";
+					const safeName = label.replace(/[^a-z0-9._-]/gi, "_") || "whiteboard-image";
+					const fileName = safeName.endsWith(`.${ext}`) ? safeName : `${safeName}.${ext}`;
+					const file = new File([blob], fileName, { type: blob.type });
+					uploadAndAttachNativeFilesRef.current([file]);
+				} catch {
+					// Silently fail if the image can't be fetched (e.g. CORS)
+				}
+			},
+		}),
+		[handleSessionSelect, handleNewSession, createSession, onActiveSessionChange, onSessionsChange, sendMessage],
+	);
 
 		// ── Stop handler (aborts server-side run + client-side stream) ──
 		const handleStop = useCallback(async () => {
@@ -1816,13 +1877,16 @@ export const ChatPanel = forwardRef<ChatPanelHandle, ChatPanelProps>(
 			[],
 		);
 
-		const removeAttachment = useCallback((id: string) => {
-			setAttachedFiles((prev) => {
-				const removed = prev.find((f) => f.id === id);
-				if (removed?.localUrl) {URL.revokeObjectURL(removed.localUrl);}
-				return prev.filter((f) => f.id !== id);
-			});
-		}, []);
+	const removeAttachment = useCallback((id: string) => {
+		setAttachedFiles((prev) => {
+			const removed = prev.find((f) => f.id === id);
+			if (removed?.localUrl) {URL.revokeObjectURL(removed.localUrl);}
+			if (removed && getFileCategory(removed.name) === "image") {
+				onImageRemoved?.(id);
+			}
+			return prev.filter((f) => f.id !== id);
+		});
+	}, [onImageRemoved]);
 
 		const clearAllAttachments = useCallback(() => {
 			setAttachedFiles((prev) => {
@@ -1833,61 +1897,70 @@ export const ChatPanel = forwardRef<ChatPanelHandle, ChatPanelProps>(
 			});
 		}, []);
 
-		/** Upload native files (e.g. dropped from Finder/Desktop) and attach them.
-		 *  Shows files instantly with a local preview, then uploads in the background. */
-		const uploadAndAttachNativeFiles = useCallback(
-			(files: FileList) => {
-				const fileArray = Array.from(files);
+	/** Upload native files (e.g. dropped from Finder/Desktop) and attach them.
+	 *  Shows files instantly with a local preview, then uploads in the background. */
+	const uploadAndAttachNativeFiles = useCallback(
+		(files: FileList | File[]) => {
+			const fileArray = Array.isArray(files) ? files : Array.from(files);
 
-				// Immediately add placeholder entries with local blob URLs
-				const placeholders: AttachedFile[] = fileArray.map((file) => ({
-					id: `pending-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-					name: file.name,
-					path: "",
-					uploading: true,
-					localUrl: URL.createObjectURL(file),
-				}));
-				setAttachedFiles((prev) => [...prev, ...placeholders]);
+			// Immediately add placeholder entries with local blob URLs
+			const placeholders: AttachedFile[] = fileArray.map((file) => ({
+				id: `pending-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+				name: file.name,
+				path: "",
+				uploading: true,
+				localUrl: URL.createObjectURL(file),
+			}));
+			setAttachedFiles((prev) => [...prev, ...placeholders]);
 
-				// Upload each file in the background and update the entry
-				for (let i = 0; i < fileArray.length; i++) {
-					const file = fileArray[i];
-					const placeholderId = placeholders[i].id;
-					const localUrl = placeholders[i].localUrl;
+			// Upload each file in the background and update the entry
+			for (let i = 0; i < fileArray.length; i++) {
+				const file = fileArray[i];
+				const placeholderId = placeholders[i].id;
+				const localUrl = placeholders[i].localUrl;
+				const isImage = getFileCategory(file.name) === "image";
 
-					const form = new FormData();
-					form.append("file", file);
-					fetch("/api/workspace/upload", {
-						method: "POST",
-						body: form,
-					})
-						.then((res) => res.ok ? res.json() : null)
-						.then((json: { ok?: boolean; path?: string } | null) => {
-							if (json?.ok && json.path) {
-								// Replace placeholder with the real uploaded file
-								setAttachedFiles((prev) =>
-									prev.map((f) =>
-										f.id === placeholderId
-											? { ...f, path: json.path!, uploading: false }
-											: f,
-									),
-								);
-							} else {
-								// Upload failed — remove the placeholder
-								setAttachedFiles((prev) => prev.filter((f) => f.id !== placeholderId));
-								if (localUrl) {URL.revokeObjectURL(localUrl);}
+				const form = new FormData();
+				form.append("file", file);
+				fetch("/api/workspace/upload", {
+					method: "POST",
+					body: form,
+				})
+					.then((res) => res.ok ? res.json() : null)
+					.then((json: { ok?: boolean; path?: string } | null) => {
+						if (json?.ok && json.path) {
+							// Replace placeholder with the real uploaded file
+							setAttachedFiles((prev) =>
+								prev.map((f) =>
+									f.id === placeholderId
+										? { ...f, path: json.path!, uploading: false }
+										: f,
+								),
+							);
+							// Notify parent so the whiteboard can show this image
+							if (isImage && onImageAttached) {
+								const serverUrl = `/api/workspace/raw-file?path=${encodeURIComponent(json.path!)}`;
+								onImageAttached(placeholderId, serverUrl, file.name);
 							}
-						})
-						.catch(() => {
+						} else {
+							// Upload failed — remove the placeholder
 							setAttachedFiles((prev) => prev.filter((f) => f.id !== placeholderId));
 							if (localUrl) {URL.revokeObjectURL(localUrl);}
-						});
-				}
-			},
-			[],
-		);
+						}
+					})
+					.catch(() => {
+						setAttachedFiles((prev) => prev.filter((f) => f.id !== placeholderId));
+						if (localUrl) {URL.revokeObjectURL(localUrl);}
+					});
+			}
+		},
+		[onImageAttached],
+	);
 
-		// ── Status label ──
+	// Keep ref in sync so useImperativeHandle's addWhiteboardImage can call it.
+	uploadAndAttachNativeFilesRef.current = uploadAndAttachNativeFiles;
+
+	// ── Status label ──
 
 		const _statusLabel = loadingSession
 			? "Loading session..."
@@ -2169,15 +2242,33 @@ export const ChatPanel = forwardRef<ChatPanelHandle, ChatPanelProps>(
 							</h2>
 						)}
 					</div>
-					<div className="flex items-center gap-1 shrink-0">
-						{currentSessionId && onDeleteSession && (
-							<DropdownMenu>
-								<DropdownMenuTrigger
-									className="p-1.5 rounded-lg"
-									style={{ color: "var(--color-text-muted)" }}
-									title="More options"
-									aria-label="More options"
-								>
+				<div className="flex items-center gap-1 shrink-0">
+					{!compact && !isSubagentMode && (
+						<button
+							type="button"
+							onClick={() => {
+								setShowHistorySidebar(true);
+							}}
+							className="p-1.5 rounded-lg transition-colors hover:opacity-80"
+							style={{ color: "var(--color-text-muted)" }}
+							title="Chat history"
+							aria-label="Chat history"
+						>
+							<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+								<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+								<path d="M3 3v5h5" />
+								<path d="M12 7v5l4 2" />
+							</svg>
+						</button>
+					)}
+					{currentSessionId && onDeleteSession && (
+						<DropdownMenu>
+							<DropdownMenuTrigger
+								className="p-1.5 rounded-lg"
+								style={{ color: "var(--color-text-muted)" }}
+								title="More options"
+								aria-label="More options"
+							>
 									<svg
 										width="16"
 										height="16"
@@ -2520,19 +2611,50 @@ export const ChatPanel = forwardRef<ChatPanelHandle, ChatPanelProps>(
 					</div>
 				)}
 
-				{/* File picker modal (not in subagent mode) */}
-				{!isSubagentMode && (
-				<FilePickerModal
-					open={showFilePicker}
-					onClose={() =>
-						setShowFilePicker(false)
-					}
-					onSelect={handleFilesSelected}
-				/>
-				)}
+			{/* File picker modal (not in subagent mode) */}
+			{!isSubagentMode && (
+			<FilePickerModal
+				open={showFilePicker}
+				onClose={() =>
+					setShowFilePicker(false)
+				}
+				onSelect={handleFilesSelected}
+			/>
+			)}
 
-			</div>
-			</LayoutGroup>
+			{/* History sidebar drawer */}
+			{showHistorySidebar && (
+				<ChatSessionsSidebar
+					sessions={allSessions}
+					activeSessionId={currentSessionId}
+					loading={sessionsLoading}
+					onSelectSession={(sessionId) => {
+						void handleSessionSelect(sessionId);
+						setShowHistorySidebar(false);
+					}}
+					onNewSession={() => {
+						handleNewSession();
+						setShowHistorySidebar(false);
+					}}
+					onDeleteSession={onDeleteSession ? (sessionId) => {
+						onDeleteSession(sessionId);
+						if (sessionId === currentSessionId) {
+							handleNewSession();
+						}
+						void fetchAllSessions();
+						setShowHistorySidebar(false);
+					} : undefined}
+					onRenameSession={onRenameSession ? (sessionId, newTitle) => {
+						onRenameSession(sessionId, newTitle);
+						void fetchAllSessions();
+					} : undefined}
+					onClose={() => setShowHistorySidebar(false)}
+					mobile
+				/>
+			)}
+
+		</div>
+		</LayoutGroup>
 		);
 	},
 );

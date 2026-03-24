@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { UIMessage } from "ai";
 import { extractHttpUrls, parseVideoEmbed } from "@/lib/embed-url";
 import { LinkPreviewCard } from "./link-preview-card";
@@ -276,6 +276,10 @@ const ITEM_WIDTH = 320;
 const ITEM_GAP = 16;
 const ROW_STRIDE = 300;
 
+/** Trackpad pinch (and Ctrl+wheel) zoom range for the canvas. */
+const WHITEBOARD_ZOOM_MIN = 0.25;
+const WHITEBOARD_ZOOM_MAX = 2.5;
+
 function defaultPositionForIndex(index: number): { x: number; y: number } {
 	const col = index % 3;
 	const row = Math.floor(index / 3);
@@ -306,6 +310,7 @@ function WhiteboardDraggableItem({
 	artifact,
 	itemKey,
 	position,
+	layoutZoom,
 	onPositionChange,
 	onDismiss,
 	zLift,
@@ -316,6 +321,8 @@ function WhiteboardDraggableItem({
 	artifact: Artifact;
 	itemKey: string;
 	position: { x: number; y: number };
+	/** CSS scale on the canvas; pointer deltas must be divided by this for correct drag. */
+	layoutZoom: number;
 	onPositionChange: (key: string, pos: { x: number; y: number }) => void;
 	onDismiss: (key: string) => void;
 	zLift: boolean;
@@ -356,11 +363,12 @@ function WhiteboardDraggableItem({
 			if (!d || e.pointerId !== d.pointerId) {
 				return;
 			}
-			const nx = d.origX + (e.clientX - d.startX);
-			const ny = d.origY + (e.clientY - d.startY);
+			const z = layoutZoom > 0 ? layoutZoom : 1;
+			const nx = d.origX + (e.clientX - d.startX) / z;
+			const ny = d.origY + (e.clientY - d.startY) / z;
 			onPositionChange(itemKey, { x: Math.max(0, nx), y: Math.max(0, ny) });
 		},
-		[itemKey, onPositionChange],
+		[itemKey, layoutZoom, onPositionChange],
 	);
 
 	const endDrag = useCallback(
@@ -763,6 +771,140 @@ export function Whiteboard({ messages, externalImages, onImageDoubleClick, works
 		return { width: w, height: h };
 	}, [visibleArtifacts, positions]);
 
+	const scrollRef = useRef<HTMLDivElement>(null);
+	const zoomRef = useRef(1);
+	const pendingScrollRef = useRef<{ scrollLeft: number; scrollTop: number } | null>(null);
+	const [zoom, setZoom] = useState(1);
+
+	useEffect(() => {
+		zoomRef.current = zoom;
+	}, [zoom]);
+
+	useEffect(() => {
+		setZoom(1);
+		zoomRef.current = 1;
+	}, [workspaceId]);
+
+	useLayoutEffect(() => {
+		const el = scrollRef.current;
+		const p = pendingScrollRef.current;
+		if (!el || !p) {
+			return;
+		}
+		el.scrollLeft = p.scrollLeft;
+		el.scrollTop = p.scrollTop;
+		pendingScrollRef.current = null;
+	}, [zoom]);
+
+	useEffect(() => {
+		const el = scrollRef.current;
+		if (!el || visibleArtifacts.length === 0) {
+			return;
+		}
+
+		const onWheel = (e: WheelEvent) => {
+			// Pinch-to-zoom on trackpad (Chrome/Edge/Safari); Ctrl+mouse wheel also.
+			if (!e.ctrlKey) {
+				return;
+			}
+			e.preventDefault();
+			e.stopPropagation();
+
+			const rect = el.getBoundingClientRect();
+			const mouseX = e.clientX - rect.left;
+			const mouseY = e.clientY - rect.top;
+			const oldZoom = zoomRef.current;
+
+			const worldX = (el.scrollLeft + mouseX) / oldZoom;
+			const worldY = (el.scrollTop + mouseY) / oldZoom;
+
+			const factor = Math.exp(-e.deltaY * 0.01);
+			let newZoom = oldZoom * factor;
+			newZoom = Math.min(WHITEBOARD_ZOOM_MAX, Math.max(WHITEBOARD_ZOOM_MIN, newZoom));
+
+			if (Math.abs(newZoom - oldZoom) < 1e-6) {
+				return;
+			}
+
+			pendingScrollRef.current = {
+				scrollLeft: worldX * newZoom - mouseX,
+				scrollTop: worldY * newZoom - mouseY,
+			};
+			zoomRef.current = newZoom;
+			setZoom(newZoom);
+		};
+
+		el.addEventListener("wheel", onWheel, { passive: false });
+		return () => el.removeEventListener("wheel", onWheel);
+	}, [visibleArtifacts.length]);
+
+	const scrollPanRef = useRef<{
+		pointerId: number;
+		startScrollLeft: number;
+		startScrollTop: number;
+		startX: number;
+		startY: number;
+	} | null>(null);
+	const [isPanningScroll, setIsPanningScroll] = useState(false);
+
+	const onScrollPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+		const scrollEl = scrollRef.current;
+		if (!scrollEl) {
+			return;
+		}
+		if (e.button !== 0 && e.button !== 1) {
+			return;
+		}
+		if (e.button === 1) {
+			e.preventDefault();
+		}
+		const target = e.target as HTMLElement;
+		if (e.button === 0) {
+			if (target.closest(".whiteboard-board-item")) {
+				return;
+			}
+			if (target.closest("a, button, input, textarea, select, label")) {
+				return;
+			}
+		}
+		e.currentTarget.setPointerCapture(e.pointerId);
+		scrollPanRef.current = {
+			pointerId: e.pointerId,
+			startScrollLeft: scrollEl.scrollLeft,
+			startScrollTop: scrollEl.scrollTop,
+			startX: e.clientX,
+			startY: e.clientY,
+		};
+		setIsPanningScroll(true);
+	}, []);
+
+	const onScrollPointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+		const p = scrollPanRef.current;
+		if (!p || e.pointerId !== p.pointerId) {
+			return;
+		}
+		const scrollEl = scrollRef.current;
+		if (!scrollEl) {
+			return;
+		}
+		scrollEl.scrollLeft = p.startScrollLeft - (e.clientX - p.startX);
+		scrollEl.scrollTop = p.startScrollTop - (e.clientY - p.startY);
+	}, []);
+
+	const endScrollPan = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+		const p = scrollPanRef.current;
+		if (!p || e.pointerId !== p.pointerId) {
+			return;
+		}
+		scrollPanRef.current = null;
+		setIsPanningScroll(false);
+		try {
+			e.currentTarget.releasePointerCapture(e.pointerId);
+		} catch {
+			/* already released */
+		}
+	}, []);
+
 	// ── Toolbar handlers ────────────────────────────────────────────────────────
 
 	const handleAddNote = useCallback(
@@ -836,15 +978,16 @@ export function Whiteboard({ messages, externalImages, onImageDoubleClick, works
 		<>
 			<style>{`
 				.whiteboard-root {
+					--wb-canvas: color-mix(in srgb, var(--color-main-bg, #0f1117) 88%, white 12%);
 					position: relative;
 					flex: 1;
 					display: flex;
 					flex-direction: column;
 					overflow: hidden;
-					background-color: var(--color-main-bg, #0f1117);
+					background-color: var(--wb-canvas);
 					background-image: radial-gradient(
 						circle,
-						color-mix(in srgb, currentColor 12%, transparent) 1px,
+						color-mix(in srgb, currentColor 15%, transparent) 1px,
 						transparent 1px
 					);
 					background-size: 24px 24px;
@@ -863,7 +1006,7 @@ export function Whiteboard({ messages, externalImages, onImageDoubleClick, works
 					letter-spacing: 0.04em;
 					text-transform: uppercase;
 					flex-shrink: 0;
-					background: var(--color-main-bg, #0f1117);
+					background: var(--wb-canvas);
 				}
 
 				.whiteboard-header-dot {
@@ -880,11 +1023,27 @@ export function Whiteboard({ messages, externalImages, onImageDoubleClick, works
 					min-height: 0;
 				}
 
+				.whiteboard-scroll.whiteboard-scroll--panning {
+					cursor: grabbing;
+					user-select: none;
+				}
+
+				.whiteboard-board-item {
+					cursor: default;
+				}
+
+				.whiteboard-zoom-sleeve {
+					position: relative;
+					flex-shrink: 0;
+					cursor: grab;
+				}
+
 				.whiteboard-canvas {
 					position: relative;
 					min-width: 100%;
 					min-height: 100%;
 					box-sizing: border-box;
+					cursor: grab;
 				}
 
 				.whiteboard-item-toolbar {
@@ -1132,7 +1291,7 @@ export function Whiteboard({ messages, externalImages, onImageDoubleClick, works
 					padding: 5px 6px;
 					border-radius: 12px;
 					border: 1px solid var(--color-border, rgba(255,255,255,0.1));
-					background: color-mix(in srgb, var(--color-main-bg, #0f1117) 80%, transparent);
+					background: color-mix(in srgb, var(--wb-canvas) 80%, transparent);
 					backdrop-filter: blur(12px);
 					-webkit-backdrop-filter: blur(12px);
 					box-shadow: 0 4px 24px rgba(0,0,0,0.3);
@@ -1296,33 +1455,51 @@ export function Whiteboard({ messages, externalImages, onImageDoubleClick, works
 				{visibleArtifacts.length === 0 ? (
 					<EmptyState />
 				) : (
-					<div className="whiteboard-scroll">
+					<div
+						ref={scrollRef}
+						className={`whiteboard-scroll${isPanningScroll ? " whiteboard-scroll--panning" : ""}`}
+						onPointerDown={onScrollPointerDown}
+						onPointerMove={onScrollPointerMove}
+						onPointerUp={endScrollPan}
+						onPointerCancel={endScrollPan}
+					>
 						<div
-							className="whiteboard-canvas"
+							className="whiteboard-zoom-sleeve"
 							style={{
-								width: canvasSize.width,
-								height: canvasSize.height,
+								width: canvasSize.width * zoom,
+								height: canvasSize.height * zoom,
 							}}
 						>
-							{visibleArtifacts.map((artifact, idx) => {
-								const itemKey = whiteboardItemKey(artifact);
-								const pos =
-									positions[itemKey] ?? defaultPositionForIndex(idx);
-								return (
-						<WhiteboardDraggableItem
-									key={itemKey}
-									artifact={artifact}
-									itemKey={itemKey}
-									position={pos}
-									onPositionChange={onPositionChange}
-									onDismiss={onDismiss}
-									zLift={draggingKey === itemKey}
-									onDragStart={setDraggingKey}
-									onDragEnd={() => setDraggingKey(null)}
-									onImageDoubleClick={onImageDoubleClick}
-								/>
-								);
-							})}
+							<div
+								className="whiteboard-canvas"
+								style={{
+									width: canvasSize.width,
+									height: canvasSize.height,
+									transform: `scale(${zoom})`,
+									transformOrigin: "0 0",
+								}}
+							>
+								{visibleArtifacts.map((artifact, idx) => {
+									const itemKey = whiteboardItemKey(artifact);
+									const pos =
+										positions[itemKey] ?? defaultPositionForIndex(idx);
+									return (
+										<WhiteboardDraggableItem
+											key={itemKey}
+											artifact={artifact}
+											itemKey={itemKey}
+											position={pos}
+											layoutZoom={zoom}
+											onPositionChange={onPositionChange}
+											onDismiss={onDismiss}
+											zLift={draggingKey === itemKey}
+											onDragStart={setDraggingKey}
+											onDragEnd={() => setDraggingKey(null)}
+											onImageDoubleClick={onImageDoubleClick}
+										/>
+									);
+								})}
+							</div>
 						</div>
 					</div>
 				)}

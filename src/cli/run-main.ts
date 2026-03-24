@@ -196,6 +196,8 @@ async function delegateToGlobalOpenClaw(argv: string[]): Promise<number> {
 export async function runCli(argv: string[] = process.argv) {
   const normalizedArgv = normalizeWindowsArgv(argv);
   normalizeEnv();
+  // Suppress OpenClaw's banner when animclaw spawns it (delegation, bootstrap, etc.)
+  process.env.OPENCLAW_HIDE_BANNER = "1";
   if (shouldEnsureCliPath(normalizedArgv)) {
     ensureOpenClawCliOnPath();
   }
